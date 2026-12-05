@@ -90,4 +90,45 @@ test('frame selection and visibility protect hidden artwork; completed rectangle
  await u.run(()=>{e('layers').children[0].children[0].click();u.key('r');u.touch('pointerdown');u.touch('pointermove',{clientX:250,clientY:200});u.touch('lostpointercapture');e('flip').click();});u.flush();
  A.notDeepEqual(u.stats().frames[0].cels.at(-1),before.frames[0].cels.at(-1));
 });
+test('keyboard shortcuts respect dialogs and text editing, and playback ignores drawing',async()=>{
+ const u=await boot(),{e}=u;
+ await u.run(()=>{
+  e('help-btn').click();u.key('b');u.key(' ');e('close-help').click();
+  u.key(' ',{target:e('hex-input')});
+ });
+ A.equal(u.running(),0);
+ await u.run(()=>u.key(' '));A.equal(u.running(),1);
+ await u.run(()=>{u.touch('pointerdown');u.touch('pointerup');u.key('escape');});u.flush();
+ A.equal(u.running(),0);
+ const before=u.downloads.length;
+ await u.run(()=>{u.key('s',{metaKey:true});u.key('x',{ctrlKey:true});});
+ A.equal(u.downloads.length,before+1);
+ await u.run(()=>{e('add-layer').click();u.key('z',{metaKey:true});u.key('y',{metaKey:true});});u.flush();
+ const added=u.stats().layers.length;
+ await u.run(()=>e('delete-layer').click());u.flush();
+ A.equal(u.stats().layers.length,added-1);
+});
+test('palette limit, discarded bitmap and failing storage preserve the edit',async()=>{
+ const u=await boot(),{e}=u;
+ u.confirm(true);
+ await u.run(()=>{e('save-btn').click();});
+ const source=JSON.parse(await resolveObjectURL(u.downloads[0][1]).text());
+ source.palette=Array.from({length:48},(_,i)=>'#'+i.toString(16).padStart(6,'0'));
+ const file=e('project-file');file.files=[{size:10000,text:async()=>JSON.stringify(source)}];
+ await u.run(()=>file.dispatch('change'));u.flush();A.equal(u.stats().palette.length,48);
+ await u.run(()=>{e('color-input').value='#abcdef';e('color-input').dispatch('input');e('add-color').click();});
+ A.match(e('toast').textContent,/up to 48/);
+ const before=u.stats();let closed=0;
+ globalThis.createImageBitmap=async()=>({width:2,height:2,close(){closed++}});
+ const img=e('image-file');img.files=[{name:'candidate.png',size:8,type:'image/png'}];u.confirm(false);
+ await u.run(()=>img.dispatch('change'));u.flush();A.equal(closed,1);A.deepEqual(u.stats(),before);
+ globalThis.localStorage.setItem=()=>{throw Error('quota')};
+ await u.run(()=>{e('add-layer').click();u.flush();});
+ A.match(e('save-status').textContent,/Save a project backup/);
+ A.deepEqual(u.stats(),before);
+ const count=u.downloads.length;
+ await u.run(()=>u.key('s',{ctrlKey:true}));
+ const saved=JSON.parse(await resolveObjectURL(u.downloads[count][1]).text());
+ A.equal(saved.layers.length,before.layers.length+1);
+});
 after(()=>fs.writeFileSync('stage/ui.json',JSON.stringify(globalThis.__coverage__??{})));
