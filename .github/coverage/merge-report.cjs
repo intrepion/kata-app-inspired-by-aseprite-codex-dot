@@ -4,6 +4,7 @@ for(const f of files)cov.addFileCoverage(require('./stage/'+f+'.json'));
 function merge(data){for(const [f,entry] of Object.entries(data))for(const k of ['statementMap','branchMap','fnMap'])A.deepEqual(entry[k],cov.fileCoverageFor(f).data[k]);cov.merge(data);}
 (async()=>{
  merge(require('./stage/model-tests.json'));merge(require('./stage/ui.json'));
+ if(fs.existsSync('stage/browser.json'))for(const entry of require('./stage/browser.json'))merge(entry);
  fs.writeFileSync('stage/server-preload.cjs',"const S=require('node:http').Server;const listen=S.prototype.listen;S.prototype.listen=function(...a){this.once('listening',()=>process.send(this.address().port));return listen.apply(this,a)};process.on('message',()=>process.send(JSON.parse(JSON.stringify(globalThis.__coverage__))));");
  for(const f of ['index.html','styles.css','favicon.svg'])fs.copyFileSync(f,'stage/'+f);
  const child=cp.fork('server.mjs',[],{cwd:'stage',execArgv:['--require','./server-preload.cjs'],stdio:['ignore','ignore','inherit','ipc'],env:{...process.env,PORT:'0'}});
