@@ -1,6 +1,6 @@
 import A from 'node:assert/strict';import fs from 'node:fs';import {test,after} from 'node:test';import {resolveObjectURL} from 'node:buffer';
 const html=fs.readFileSync('index.html','utf8'),key='pixel-loom-project-v1';let seq=0;
-async function boot(disk=new Map()){
+async function boot(disk=new Map(),{pngFails=false}={}){
  const calls=[],downloads=[],docEvents=new Map(),globalEvents=new Map();let accepted=true;
  function node(tag,attr=''){
   const events=new Map(),attrs={},classes=new Set(),ctx=new Proxy({putImageData(image){calls.push(['image',image.width,image.height]);},getImageData:()=>({data:new Uint8ClampedArray([18,52,86,255,18,52,86,0])})},{get(o,k){return o[k]??((...args)=>calls.push([k,...args.map(v=>typeof v==='number'?v:0)]));}});
@@ -9,7 +9,7 @@ async function boot(disk=new Map()){
    setAttribute(k,v){attrs[k]=v},getAttribute:k=>attrs[k],append(...x){this.children.push(...x)},replaceChildren(...x){this.children=[...x]},focus(){},
    addEventListener(k,f){events.set(k,f)},dispatch(k,o={}){const event={target:this,preventDefault(){},...o};return this['on'+k]?.(event)??events.get(k)?.(event)},
    showModal(){this.open=true},close(){this.open=false},click(){if(this.download)downloads.push([this.download,this.href]);else if(!this.disabled)return this.dispatch('click')},
-   getContext:()=>ctx,getBoundingClientRect:()=>({left:0,top:0,width:600,height:400}),setPointerCapture(){},toBlob:cb=>cb(new Blob(['fake canvas PNG'],{type:'image/png'}))};
+   getContext:()=>ctx,getBoundingClientRect:()=>({left:0,top:0,width:600,height:400}),setPointerCapture(){},toBlob:cb=>cb(pngFails?null:new Blob(['fake canvas PNG'],{type:'image/png'}))};
  }
  const roots=[...html.matchAll(/<(\w+)\b([^>]*)>/g)].map(([,tag,attr])=>node(tag,attr));
  const all=()=>roots.flatMap(function walk(el){return [el,...el.children.flatMap(walk)]}),e=id=>all().find(x=>x.id===id);
@@ -24,7 +24,7 @@ async function boot(disk=new Map()){
  stub();try{await import('./stage/src/app.js?fixture='+(++seq))}finally{Object.assign(globalThis,original)}
  async function run(fn){stub();try{return await fn()}finally{Object.assign(globalThis,original)}}
  const stats=()=>JSON.parse(disk.get(key));
- return {e,calls,downloads,disk,stats,run,touch:(k,o)=>e('art-canvas').dispatch(k,{clientX:130,clientY:110,button:0,pointerId:1,...o}),
+ return {e,calls,downloads,disk,stats,run,windowEvent:(k)=>globalEvents.get(k)(),touch:(k,o)=>e('art-canvas').dispatch(k,{clientX:130,clientY:110,button:0,pointerId:1,...o}),
   key:(k,o={})=>docEvents.get('keydown')({key:k,target:document.body,preventDefault(){},...o}),confirm:v=>{accepted=v},
   flush:()=>{for(const [i,f] of [...timeouts]){timeouts.delete(i);f()}},tick:()=>{for(const f of intervals.values())f()},running:()=>intervals.size};
 }
@@ -130,5 +130,64 @@ test('palette limit, discarded bitmap and failing storage preserve the edit',asy
  await u.run(()=>u.key('s',{ctrlKey:true}));
  const saved=JSON.parse(await resolveObjectURL(u.downloads[count][1]).text());
  A.equal(saved.layers.length,before.layers.length+1);
+});
+test('grid follows zoom; exports reject oversized sheets and failed encoding',async()=>{
+ const u=await boot(new Map(),{pngFails:true}),{e}=u;
+ e('grid').checked=true;
+ for(let i=0;i<6;i++)await u.run(()=>e('zoom-in').click());
+ await u.run(()=>e('grid').dispatch('change'));
+ A.ok(u.calls.some(x=>x[0]==='stroke'));
+ for(let i=0;i<24;i++)await u.run(()=>e('zoom-out').click());
+ A.equal(e('zoom-label').textContent,'100%');
+ u.calls.length=0;
+ await u.run(()=>e('grid').dispatch('change'));
+ A.equal(u.calls.some(x=>x[0]==='stroke'),false);
+ e('export-scale').value='4096';
+ await u.run(()=>e('export-sheet').click());A.match(e('toast').textContent,/too large/);
+ e('export-scale').value='1';
+ await u.run(()=>e('export-png').click());A.match(e('toast').textContent,/PNG export failed/);
+ A.equal(u.downloads.length,0);
+});
+test('document cancellation, demo confirmation and keyboard guards preserve artwork',async()=>{
+ const u=await boot(),{e}=u;
+ await u.run(()=>u.windowEvent('beforeunload'));
+ A.equal(u.disk.has(key),false);
+ await u.run(()=>{e('add-layer').click();u.windowEvent('beforeunload');});
+ const before=u.stats();
+ await u.run(()=>{e('new-form').dispatch('submit',{submitter:{value:'cancel'}});e('rename-form').dispatch('submit',{submitter:{value:'cancel'}});u.key('q');});
+ u.confirm(false); await u.run(()=>e('demo-btn').click());u.flush();
+ A.deepEqual(u.stats(),before);
+ u.confirm(true); await u.run(()=>e('demo-btn').click());u.flush();
+ A.match(e('toast').textContent,/cottage is back/);
+ A.notDeepEqual(u.stats(),before);
+ await u.run(()=>{e('layer-name').value='   ';e('rename-form').dispatch('submit',{submitter:{value:'rename'}});});u.flush();
+ A.ok(u.stats().layers.some(l=>l.name==='Layer'));
+});
+test('empty history, non-primary clicks and wrong pointer do not create edits',async()=>{
+ const u=await boot(),{e}=u;
+ await u.run(()=>{u.key('z',{ctrlKey:true});u.key('y',{ctrlKey:true});u.touch('pointerdown',{button:2});u.touch('pointermove',{pointerId:5});u.touch('pointerup');});u.flush();
+ A.equal(u.disk.has(key),false);
+ await u.run(()=>{e('add-layer').click();});u.flush();
+ const before=u.stats();
+ await u.run(()=>{u.touch('pointerdown');u.touch('pointermove',{pointerId:5,clientX:450});u.touch('pointerup');});u.flush();
+ A.equal(u.stats().frames[0].cels.at(-1).filter(Boolean).length,1);
+ A.notDeepEqual(u.stats(),before);
+});
+test('no-op edits stay out of history and punctuation-only names export safely',async()=>{
+ const u=await boot(),{e}=u;
+ await u.run(()=>{
+  e('new-width').value='4';e('new-height').value='4';e('new-name').value='!!!';
+  e('new-form').dispatch('submit',{submitter:{value:'create'}});
+ });u.flush();
+ A.equal(e('undo').disabled,true);
+ await u.run(()=>{
+  e('fps').dispatch('change');
+  e('hex-input').value='#12';e('hex-input').dispatch('input');
+  u.key('e');u.touch('pointerdown');u.touch('pointerup');
+ });
+ A.equal(e('undo').disabled,true);
+ A.equal(u.stats().fps,8);
+ await u.run(()=>e('save-btn').click());
+ A.equal(u.downloads.at(-1)[0],'pixel-loom.pixel-loom.json');
 });
 after(()=>fs.writeFileSync('stage/ui.json',JSON.stringify(globalThis.__coverage__??{})));

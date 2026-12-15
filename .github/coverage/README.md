@@ -16,3 +16,10 @@ The browser check runs against the shipped and instrumented app over loopback.
 It exercises drawing, undo/redo, autosave across reload, and actual PNG export.
 The browser counters use the same authored source maps as the regular report.
 The default CI report and Pages deployment remain unchanged.
+
+
+The coverage pass leaves defensive branches in the authored denominator. Both
+PNG export buttons supply an explicit boolean, so the internal default argument
+is not reached. The browser disables deleting the last frame or layer and
+moving a layer past either boundary; those three fallback branches are not
+forced by calling disabled button handlers directly.
