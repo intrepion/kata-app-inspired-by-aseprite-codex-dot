@@ -15,6 +15,9 @@ const fs=require('node:fs/promises');
   await page.locator('#new-width').fill('16');await page.locator('#new-height').fill('12');
   await page.locator('#create-project').click();
   assert.equal(await page.locator('#document-name').textContent(),'Browser canvas');
+  for(const id of ['delete-frame','delete-layer','layer-up','layer-down']) {
+   assert.equal(await page.locator('#'+id).isDisabled(),true,id+' at its boundary');
+  }
   const canvas=page.locator('#art-canvas');
   const pixel=(x,y)=>canvas.evaluate((c,[x,y])=>Array.from(c.getContext('2d').getImageData(x,y,1,1).data),[x,y]);
   const x=3,y=4;assert.deepEqual(await pixel(x,y),[0,0,0,0]);
@@ -25,6 +28,7 @@ const fs=require('node:fs/promises');
   await page.keyboard.press('Control+Shift+z');assert.deepEqual(await pixel(x,y),ink);
   await page.locator('#add-frame').click();
   assert.equal(await page.locator('#frame-count').textContent(),'2 frames');
+  assert.equal(await page.locator('#delete-frame').isEnabled(),true);
   await page.waitForFunction(()=>document.querySelector('#save-status').textContent==='Saved in this browser');
   const beforeReload=process.argv[3]?await page.evaluate(()=>globalThis.__coverage__):null;
   await page.reload();assert.deepEqual(await pixel(x,y),ink);

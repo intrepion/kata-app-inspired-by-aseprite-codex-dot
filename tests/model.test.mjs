@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {createProject,validateProject,putPixel,line,rectangle,floodFill,flipCel,addLayer,addFrame,composite,History,clone} from '../src/model.js';import{demoProject}from'../src/demo.js';
+import {createProject,validateProject,putPixel,line,rectangle,floodFill,flipCel,addLayer,addFrame,composite,History,clone,canAdd,rgba} from '../src/model.js';import{demoProject}from'../src/demo.js';
 test('blank document is transparent and dimensions validated',()=>{const p=createProject(4,3);assert.equal(p.frames[0].cels[0].length,12);assert.ok(composite(p,0).every(v=>v===0));assert.throws(()=>createProject(129,1));assert.throws(()=>createProject(2.1,1));});
 test('pencil bounds and symmetry',()=>{const p=createProject(5,5);putPixel(p,0,0,0,0,'#ff0000',1,true);assert.equal(p.frames[0].cels[0][4],'#ff0000');putPixel(p,0,0,4,4,'#ffffff',5);assert.equal(p.frames[0].cels[0].length,25);});
 test('line is connected in every direction',()=>{const p=createProject(5,5);line(p,0,0,4,4,0,0,'#ff0000');assert.equal(p.frames[0].cels[0].filter(Boolean).length,5);});
@@ -15,3 +15,83 @@ test('frame and layer limits are enforced',()=>{const p=createProject(1,1);for(l
 test('undo redo and redo invalidation',()=>{const p=createProject(1,1),h=new History();h.push(p);putPixel(p,0,0,0,0,'#ffffff');const old=h.back(p);assert.equal(old.frames[0].cels[0][0],null);assert.deepEqual(h.forward(old),p);h.back(p);h.push(old);assert.equal(h.redo.length,0);});
 test('history capped at thirty entries',()=>{const h=new History();for(let i=0;i<40;i++)h.push(createProject(1,1));assert.equal(h.undo.length,30);});
 test('demo is valid original layered flipbook',()=>{const p=validateProject(demoProject());assert.equal(p.frames.length,4);assert.equal(p.layers.length,3);assert.notDeepEqual(p.frames[0],p.frames[1]);assert.ok([...composite(p,0)].some(v=>v));assert.equal(composite(p,0)[3],0);});
+
+test('project defaults and imported metadata have stable fallbacks and limits',()=>{
+  const initial=createProject();
+  assert.equal(initial.width,32);
+  assert.equal(initial.height,32);
+  assert.equal(initial.name,'Untitled sprite');
+  assert.equal(createProject(1,1,'').name,initial.name);
+  const p=createProject(2,1,'Fresh');
+  p.frames[0].cels[0]=['#AABBCC80',null];
+  p.palette=[17,'malformed','#ABCDEF'];
+  p.name=undefined;
+  p.fps=24;
+  p.layers=[{name:12,visible:false,opacity:134}];
+  const parsed=validateProject(p);
+  assert.deepEqual(parsed.palette,['#ABCDEF']);
+  assert.equal(parsed.name,initial.name);
+  assert.equal(parsed.fps,24);
+  assert.deepEqual(parsed.layers,[{name:'Layer',visible:false,opacity:100}]);
+  assert.deepEqual(parsed.frames[0].cels[0],['#aabbcc80',null]);
+  p.palette=[];
+  p.fps=25;
+  p.layers[0].opacity=-3;
+  const fallback=validateProject(p);
+  assert.deepEqual(fallback.palette,initial.palette);
+  assert.equal(fallback.fps,8);
+  assert.equal(fallback.layers[0].opacity,0);
+  p.palette=null;
+  p.layers[0].opacity=NaN;
+  p.fps=0;
+  assert.deepEqual(validateProject(p).palette,initial.palette);
+  assert.equal(validateProject(p).layers[0].opacity,100);
+  assert.equal(validateProject(p).fps,8);
+});
+test('validation rejects malformed containers, import versions and oversized projects',()=>{
+  const fresh=()=>createProject(1,1);
+  assert.throws(()=>validateProject(null),/Pixel Loom v1/);
+  assert.throws(()=>validateProject({...fresh(),version:2}),/Pixel Loom v1/);
+  for(const layers of [null,[],Array(13)])assert.throws(()=>validateProject({...fresh(),layers}),/layers/);
+  for(const frames of [null,[],Array(33)])assert.throws(()=>validateProject({...fresh(),frames}),/frames/);
+  for(const cels of [null,[]])assert.throws(()=>validateProject({...fresh(),frames:[{cels}]}),/Frame layers/);
+  for(const cel of [null,[]])assert.throws(()=>validateProject({...fresh(),frames:[{cels:[cel]}]}),/Pixel dimensions/);
+  assert.throws(()=>validateProject({...fresh(),frames:[{cels:[[42]]}]}),/invalid pixel colors/);
+  const large={...fresh(),width:128,height:128,layers:Array(12),frames:Array(32)};
+  assert.throws(()=>validateProject(large),/storage limit/);
+  assert.equal(canAdd(large,32,12),false);
+});
+test('vertical flip and transparent or alpha-zero pixels preserve the expected output',()=>{
+  const p=createProject(2,2);
+  putPixel(p,0,0,0,0,'#ff000000');
+  putPixel(p,0,0,1,0,'#123456');
+  assert.deepEqual(rgba(null),[0,0,0,0]);
+  assert.deepEqual([...composite(p,0)].slice(0,4),[0,0,0,0]);
+  flipCel(p,0,0,false);
+  assert.deepEqual(p.frames[0].cels[0],[null,null,'#ff000000','#123456']);
+  p.layers[0].opacity=0;
+  assert.ok(composite(p,0).every(v=>v===0));
+});
+test('line clipping and flood fill do not mutate pixels outside the canvas',()=>{
+  const p=createProject(3,3);
+  for(const [x,y] of [[-1,1],[1,-1],[3,1],[1,3]])floodFill(p,0,0,x,y,'#ffffff');
+  assert.ok(p.frames[0].cels[0].every(v=>v===null));
+  line(p,0,0,-1,1,3,1,'#ff0000');
+  assert.deepEqual(p.frames[0].cels[0],[null,null,null,'#ff0000','#ff0000','#ff0000',null,null,null]);
+  line(p,0,0,1,-1,1,3,'#00ff00');
+  assert.deepEqual(p.frames[0].cels[0],[null,'#00ff00',null,'#ff0000','#00ff00','#ff0000',null,'#00ff00',null]);
+  const history=new History();
+  assert.equal(history.back(p),null);
+  assert.equal(history.forward(p),null);
+});
+
+test('capacity defaults to the current dimensions and history evicts oversized edits',()=>{
+  const p=createProject(1,1);
+  assert.equal(canAdd(p),true);
+  const h=new History();
+  const big={...p,name:'a'.repeat(10000001)};
+  h.push(big);h.push({...big,name:'b'+big.name});
+  assert.equal(h.undo.length,1);
+  assert.equal(h.back(p).name[0],'b');
+  assert.equal(h.back(p),null);
+});
